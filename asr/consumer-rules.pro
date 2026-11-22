@@ -1,0 +1,1 @@
+-keepclassmembers class app.securekeyboard.asr.WhisperBridge { native <methods>; }

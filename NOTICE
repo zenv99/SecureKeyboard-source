@@ -1,0 +1,86 @@
+Modification notice (GNU GPL v3 §5a): Secure Keyboard 1.0.9 (source tag `v1.0.9`) was modified by Archon Aerospace Inc. This released version is dated 2026-11-22.
+Corresponding source for this version: https://github.com/zenv99/SecureKeyboard-source (tag `v1.0.9`).
+Build commit of the shipped APK: `a57dd827fb335d45a23ee697c380344873e5c034`.
+
+Secure Keyboard includes and adapts work from these projects. Their licenses are GPL-compatible. No code was taken from projects whose licenses are not.
+
+HeliBoard
+  Copyright Helium314 and contributors
+  https://github.com/HeliBorg/HeliBoard
+  GNU General Public License v3.0
+  This keyboard is a modified HeliBoard. The big button performs the field's declared
+  editor action even when the field sets IME_FLAG_NO_ENTER_ACTION, which is the approach
+  discussed in HeliBoard issue 1989 (Pixel launcher and browser search fields).
+  The 123 and #+= pages use HeliBoard's JSON layout format (itself from FlorisBoard)
+  for the iOS US symbol rows. The arrangement follows the iOS layout shared in
+  HeliBoard discussion 2180.
+  A short tap tries the field's editor action, then the enter key. Flutter's input
+  connection returns true from performEditorAction and drops the action; the text
+  is checked afterwards, and the enter key, DPAD center, and numpad enter follow
+  when it did not change. FlorisBoard moves the caret with DPAD key events when
+  setSelection cannot be trusted. An index outside the text is not sent, because
+  editors clamp that index to the end of the field.
+  The mic becomes Send from the composing text, the committed text, or a direct
+  read of the field. AOSP LatinIME keeps that text in the connection cache. Search
+  fields and Compose report no selection, so the cache is not the only source.
+  TextView sets IME_FLAG_NO_ENTER_ACTION on a multiline field, and HeliBoard then
+  draws a return key (issue 1989). The big button stays Send. FlorisBoard commits a
+  newline for an unspecified action, which does not deliver a key event (issue 3262).
+  A field with no action gets KEYCODE_ENTER instead of that newline.
+  A correction is committed only when it passes AOSP LatinIME's normalized score
+  (AutocorrectionThresholdUtils) at HeliBoard's autocorrect-confidence setting.
+  An unknown token is not rewritten into a shorter word or split unless the pieces
+  are a known bigram. All-caps words, mid-sentence capitals, dictionary words, and
+  words with digits, URLs, emails, @handles, or #tags are left as typed. Password,
+  email, URL, and no-suggestion fields are not corrected, matching AOSP InputAttributes.
+  Backspace uses AOSP revertCommit: it restores the typed word, including its capitals,
+  and removes the space the correction inserted. The next space commits that typed word
+  once. It does not correct, split, or recapitalize it, and a quick tap does not start
+  the space-bar trackpad. The typed spelling is remembered so it is not corrected again.
+  A one-time toolbar migration follows HeliBoard's version-gated upgrades: only an
+  unmodified built-in menu is replaced, and later updates add new keys as disabled.
+  Autocorrect keeps AOSP LatinIME's proximity-weighted edit distance and bigram
+  score (a near-key slip costs less than a far one; the previous word can prefer
+  there over their). FlorisBoard can use Presage as a language model; that library
+  is not included, so the on-device table stays a few dozen common pairs.
+  The English main dictionaries are HeliBoard's experimental AOSP builds
+  (main_en_us__experimental and main_en_gb__experimental), which include next-word
+  data. HeliBoard lists their word lists as Creative Commons Attribution 4.0.
+  That license is compatible with the GPL when the dictionaries stay credited.
+  https://codeberg.org/Helium314/aosp-dictionaries
+
+OpenBoard and the Android Open Source LatinIME
+  Copyright The Android Open Source Project
+  Apache License 2.0
+  Cursor movement uses InputConnection.setSelection, and an unknown selection (-1) is
+  not a cursor position (Constants.NOT_A_CURSOR_POSITION). When setSelection fails, the
+  caret is moved with DPAD key events, the same fallback AOSP uses when the editor
+  connection cannot be read.
+
+FlorisBoard
+  Copyright Patrick Goldinger and contributors
+  https://github.com/florisboard/florisboard
+  Apache License 2.0
+  FlorisBoard pull request 1822 keeps a local editor cache when a selection callback is
+  not a real move, instead of re-reading the field. Space-bar cursor swipes there send
+  DPAD key events (see the FlorisBoard touch-gesture docs). Both are used here when a
+  WebView, browser, or React Native field (including X compose and reply) drops or
+  ignores the selection. No FlorisBoard source file was copied.
+
+AnySoftKeyboard
+  Copyright Menny Even-Dan and contributors
+  https://github.com/AnySoftKeyboard/AnySoftKeyboard
+  Apache License 2.0
+  Reviewed for on-device correction ideas. Its binary dictionary and correction engine
+  were not copied. Corrections in this app stay in the HeliBoard and AOSP suggestion path.
+
+FUTO Keyboard
+  https://github.com/futo-org/android-keyboard
+  FUTO Source First License 1.1
+  That license is not GPL-compatible (non-commercial modification and distribution limits,
+  no sublicensing). No FUTO source was copied or adapted.
+
+whisper.cpp
+  Copyright Georgi Gerganov and contributors
+  MIT License
+  On-device speech recognition. See third_party/whisper.cpp.
