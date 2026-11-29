@@ -2034,13 +2034,6 @@ public final class InputLogic {
                 && !TextUtils.isEmpty(originallyTypedWord)
                 && !TextUtils.equals(originallyTypedWord, committedWord)) {
             AcceptedTypedWords.remember(mLatinIME.getFilesDir(), originallyTypedWord.toString());
-            // The kept spelling is a known word from now on (user history, wiped with learned data).
-            if (!inputTransaction.getSettingsValues().mInputAttributes.mNoLearning) {
-                performAdditionToUserHistoryDictionary(inputTransaction.getSettingsValues(),
-                        originallyTypedWord.toString(),
-                        mConnection.getNgramContextFromNthPreviousWord(
-                                inputTransaction.getSettingsValues().mSpacingAndPunctuations, 1));
-            }
             mAwaitingReplacement = originallyTypedWord.toString();
             mDeletedFromLast = mLastCommittedLength;
         }
@@ -2719,36 +2712,12 @@ public final class InputLogic {
                 autoCorrectionOrNull = null;
             }
         }
-        // An unknown name stays as typed, and the on-device guess does not replace it.
-        boolean nameKept = false;
-        if (helium314.keyboard.latin.TypingAddons.on(helium314.keyboard.latin.TypingAddons.nameKeep)
-                && !learnedChoice && typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)
-                && !userShortcut
-                && !mDictionaryFacilitator.isValidSpellingWord(typedWord)
-                && helium314.keyboard.latin.autocorrect.ProximityAutocorrect.keepsName(typedWord, stringToCommit)) {
-            stringToCommit = typedWord;
-            autoCorrectionOrNull = null;
-            nameKept = true;
-        }
-        // A guess several far keys from an unknown word is not a typo fix ("lolpm" -> "loop").
-        // The on-device guess below may still find a near one.
-        if (helium314.keyboard.latin.TypingAddons.on(helium314.keyboard.latin.TypingAddons.farKeep)
-                && !learnedChoice && !nameKept && typedWord != null && stringToCommit != null
-                && !typedWord.equals(stringToCommit) && !userShortcut && stringToCommit.indexOf(' ') < 0
-                && helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(typedWord).length() >= 5
-                && !mDictionaryFacilitator.isValidSpellingWord(typedWord)
-                && !helium314.keyboard.latin.autocorrect.ProximityAutocorrect.INSTANCE.isPlausibleCorrection(typedWord, stringToCommit)
-                && !helium314.keyboard.latin.autocorrect.ProximityAutocorrect.isFatFingerFix(typedWord, stringToCommit)
-                && !helium314.keyboard.latin.autocorrect.ProximityAutocorrect.isSingleTransposition(typedWord, stringToCommit)) {
-            stringToCommit = typedWord;
-            autoCorrectionOrNull = null;
-        }
         // The on-device guess runs when native left a non-word unchanged, and a missed
         // space ("iamgoing") replaces a one-word native guess of that non-word.
         // A learned replacement is already the word the user picked. Leave it.
         if ((helium314.keyboard.latin.TypingAddons.on(helium314.keyboard.latin.TypingAddons.proximityFallback)
                     || (helium314.keyboard.latin.TypingAddons.proximityFallbackUnchanged && typedWord != null && typedWord.equals(stringToCommit)))
-                && !learnedChoice && !nameKept && settingsValues.mAutoCorrectEnabled && typedWord != null && stringToCommit != null
+                && !learnedChoice && settingsValues.mAutoCorrectEnabled && typedWord != null && stringToCommit != null
                 && typedWord.length() > 1
                 && !userShortcut
                 && !mDictionaryFacilitator.mustKeepTypedWord(typedWord)
@@ -2792,15 +2761,6 @@ public final class InputLogic {
                         SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
                 mWordComposer.setAutoCorrection(autoCorrectionOrNull);
             } else if (prefer && helium314.keyboard.latin.autocorrect.ContextCorrection.isUngroundedSwap(typedWord, stringToCommit)) {
-                stringToCommit = typedWord;
-                autoCorrectionOrNull = null;
-                mWordComposer.setAutoCorrection(null);
-            } else if (!prefer && helium314.keyboard.latin.TypingAddons.on(helium314.keyboard.latin.TypingAddons.swapKeep) && !learnedChoice
-                    && previousWord != null
-                    && helium314.keyboard.latin.autocorrect.ContextCorrection.isUngroundedSwap(typedWord, stringToCommit)
-                    && helium314.keyboard.latin.autocorrect.ContextCorrection.prefer(typedWord, previousWord,
-                        (left, right) -> mDictionaryFacilitator.sequenceProbability(left, right)) == null) {
-                // "you are ill" stays. At the start of a sentence stock's "ill" -> "I'll" stands.
                 stringToCommit = typedWord;
                 autoCorrectionOrNull = null;
                 mWordComposer.setAutoCorrection(null);
@@ -2863,15 +2823,6 @@ public final class InputLogic {
                             || helium314.keyboard.latin.autocorrect.CommonWords.contains(typedWord))))) {
             stringToCommit = typedWord;
             autoCorrectionOrNull = null;
-        }
-        // Addresses, emails, paths, @handles, #tags and identifiers are committed as typed.
-        if (helium314.keyboard.latin.TypingAddons.on(helium314.keyboard.latin.TypingAddons.contextGuard)
-                && typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)
-                && helium314.keyboard.latin.autocorrect.ContextGuard.keepsAsTyped(
-                    mConnection.getTextBeforeCursor(64, 0), typedWord, separator)) {
-            stringToCommit = typedWord;
-            autoCorrectionOrNull = null;
-            mWordComposer.setAutoCorrection(null);
         }
         // A user shortcut always wins. The strip refresh above, a learned choice or the
         // on-device corrector could each replace the phrase, and "omw" then stayed "omw"
