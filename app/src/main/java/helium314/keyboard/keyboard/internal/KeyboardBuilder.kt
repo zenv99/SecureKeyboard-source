@@ -247,7 +247,41 @@ open class KeyboardBuilder<KP : KeyboardParams>(protected val mContext: Context,
         mParams.mOccupiedHeight = mParams.mOccupiedHeight.coerceAtLeast(actualHeight)
     }
 
+    /**
+     * Period and check faces are 1.5× the old 35dp oval, and the same width as each other.
+     * One standard gap sits between the hit boxes, so a tap on the check is never a period.
+     * The space bar gives up the width and stays the widest key.
+     */
+    private fun seatPeriodBesideTheCheck() {
+        if (!mParams.mId.element.isAlphabet || mParams.mId.isSplitLayout) return
+        val row = keysInRows.lastOrNull() ?: return
+        val actionIndex = row.indexOfLast {
+            it.mCode == Constants.CODE_ENTER || it.mBackgroundType == Key.BACKGROUND_TYPE_ACTION
+        }
+        if (actionIndex <= 0) return
+        val period = row[actionIndex - 1]
+        if (period.isSpacer || period.mCode == Constants.CODE_SPACE) return
+        if (period.mBackgroundType != Key.BACKGROUND_TYPE_FUNCTIONAL) return
+        val spaceIndex = row.indexOfLast { it.mCode == Constants.CODE_SPACE && it.xPos < period.xPos }
+        if (spaceIndex < 0) return
+        val action = row[actionIndex]
+        val space = row[spaceIndex]
+        val gap = mParams.mHorizontalGap.toFloat()
+        val face = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_DIP, 52.5f, mResources.displayMetrics)
+        if (face <= 0f || gap < 0f) return
+        val slot = face + gap
+        val actionRight = action.xPos + action.mAbsoluteWidth
+        action.mAbsoluteWidth = slot
+        action.xPos = actionRight - slot
+        period.mAbsoluteWidth = slot
+        period.xPos = action.xPos - slot
+        if (period.xPos <= space.xPos) return
+        space.mAbsoluteWidth = period.xPos - space.xPos
+    }
+
     private fun addKeysToParams() {
+        seatPeriodBesideTheCheck()
         // need to reset it, we need to sum it up to get the height nicely
         // (though in the end we could just not touch it at all, final used value is the same as the one before resetting)
         mCurrentY = 0

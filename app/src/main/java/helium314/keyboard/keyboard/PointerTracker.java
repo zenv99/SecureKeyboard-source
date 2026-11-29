@@ -141,6 +141,7 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
     private int mLastX;
     private int mLastY;
     private int mStartX;
+    private long mLastDeleteRepeatAt;
     private int mStartY;
     private long mStartTime;
     private boolean mInHorizontalSwipe = false;
@@ -669,7 +670,10 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
         mBogusMoveEventDetector.onActualDownEvent(x, y);
         if (key != null && !key.isModifier() && mKeyboard != null && mKeyboard.mId.getElement().isAlphabet()
                 && key.getCode() > 0 && Character.isLetter(key.getCode())) {
-            TouchAdapter.learn(key, x, y);
+            // Learn against the key's own coordinate space. A raw view coordinate
+            // includes the keyboard padding, and treating that padding as a habit
+            // shifts every later point away from the ProximityInfo key rects.
+            TouchAdapter.learn(key, keyDetector.getLayoutX(x), keyDetector.getLayoutY(y));
         }
         if (key != null && key.isModifier()) {
             if (sInGesture) {
@@ -689,7 +693,11 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
         // A gesture should start only from a non-modifier key. Note that the gesture detection is
         // disabled when the key is repeating.
         mIsDetectingGesture = (mKeyboard != null) && mKeyboard.mId.getElement().isAlphabet()
-                && key != null && !key.isModifier() && key.getCode() != KeyCode.VOICE_INPUT && !mKeySwipeAllowed && !sInKeySwipe;
+                && key != null && !key.isModifier()
+                // A drift while holding backspace must keep deleting. Starting a glide
+                // from that key cancels the repeat and the input dispatcher times out.
+                && key.getCode() != KeyCode.DELETE
+                && key.getCode() != KeyCode.VOICE_INPUT && !mKeySwipeAllowed && !sInKeySwipe;
         if (mIsDetectingGesture) {
             mBatchInputArbiter.addDownEventPoint(x, y, eventTime,
                     sTypingTimeRecorder.getLastLetterTypingTime(), getActivePointerTrackerCount());
@@ -1024,6 +1032,14 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
                 }
             }
         } else if (code == KeyCode.DELETE) {
+            // A little drift while holding backspace must keep the repeat going.
+            // Cancelling the timer on the first 10dp of movement froze the delete.
+            if (!mInHorizontalSwipe) {
+                final int travel = Math.abs(x - mStartX);
+                final int swipeAt = mKeyboard == null ? sPointerStep * 4
+                        : Math.max(sPointerStep * 4, mKeyboard.mMostCommonKeyWidth * 3 / 4);
+                if (travel < swipeAt) return;
+            }
             // Delete slider
             int steps = (x - mStartX) / (sPointerStep * sv.mDeleteSwipe); // half speed for word delete
             if (steps != 0) {
@@ -1038,6 +1054,10 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
     }
 
     private void onMoveEventInternal(final int x, final int y, final long eventTime) {
+        if (mTouchpadHandler.isInTouchpadMode()) {
+            mTouchpadHandler.onPointerMove(x, y);
+            return;
+        }
         final Key oldKey = mCurrentKey;
 
         // todo (later): move key swipe stuff to KeyboardActionListener (and finally extend it)
@@ -1386,12 +1406,20 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
     }
 
     public void onKeyRepeat(final int code, final int repeatCount) {
+        if (mTouchpadHandler.isInTouchpadMode()) return;
         final Key key = getKey();
         if (key == null || key.getCode() != code) {
             mCurrentRepeatingKeyCode = Constants.NOT_A_CODE;
             return;
         }
         mCurrentRepeatingKeyCode = code;
+        if (code == KeyCode.DELETE && repeatCount > 1) {
+            final long now = SystemClock.uptimeMillis();
+            if (mLastDeleteRepeatAt != 0L) {
+                Log.i("SecureKeyboard.Repeat", "n=" + repeatCount + " dt=" + (now - mLastDeleteRepeatAt));
+            }
+            mLastDeleteRepeatAt = now;
+        }
         if (mKeySwipeAllowed) {
             mKeySwipeAllowed = false;
             sInKeySwipe = false;

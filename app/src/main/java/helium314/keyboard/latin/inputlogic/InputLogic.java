@@ -131,6 +131,14 @@ public final class InputLogic {
     private long mDoubleSpacePeriodCountdownStart;
 
     private boolean mJustRevertedACommit = false;
+
+    /** The word [commitCurrentAutoCorrection] last decided to insert. Read by the noise probe. */
+    public String lastProbeCommit;
+    /** Typo the user just deleted, so the next committed word can be remembered as their choice. */
+    private String mAwaitingReplacement;
+    private String mLastCommittedTyped;
+    private int mLastCommittedLength;
+    private int mDeletedFromLast;
     /** The next separator should commit a space-slip word already placed in the composer. */
     private boolean mSpaceSlipReady = false;
 
@@ -223,6 +231,7 @@ public final class InputLogic {
             StatsUtils.onWordCommitUserTyped(mWordComposer.getTypedWord(), mWordComposer.isBatchMode());
         }
         resetComposingState(true);
+        mConnection.dropCachedText();
         mInputLogicHandler.reset();
         mSpaceState = SpaceState.NONE;
     }
@@ -346,7 +355,23 @@ public final class InputLogic {
             return inputTransaction;
         }
 
-        commitChosenWord(settingsValues, suggestion, suggestionInfo, LastComposedWord.COMMIT_TYPE_MANUAL_PICK, LastComposedWord.NOT_A_SEPARATOR);
+        final String typedBeforePick = mWordComposer.getTypedWord();
+        if (typedBeforePick != null && typedBeforePick.length() > 1
+                && !sameLetters(typedBeforePick, suggestion)
+                && !settingsValues.mIncognitoModeEnabled
+                && !LatinIME.sGate2) {
+            helium314.keyboard.latin.autocorrect.CorrectionChoices.note(
+                    mLatinIME.getFilesDir(), typedBeforePick, suggestion);
+            AcceptedTypedWords.forget(mLatinIME.getFilesDir(), typedBeforePick);
+            mAwaitingReplacement = null;
+        }
+        // A next-word prediction is inserted with a real trailing space. A correction
+        // picked while composing keeps the existing phantom-space behavior.
+        final boolean nextWord = !mWordComposer.isComposingWord()
+                && suggestionInfo.isKindOf(SuggestedWordInfo.KIND_PREDICTION);
+        mLookBackWord = null; // a picked word is the user's choice; look-back never changes it
+        commitChosenWord(settingsValues, suggestion, suggestionInfo, LastComposedWord.COMMIT_TYPE_MANUAL_PICK,
+                nextWord ? " " : LastComposedWord.NOT_A_SEPARATOR);
         mConnection.endBatchEdit();
         // Don't allow cancellation of manual pick
         mLastComposedWord.deactivate();
@@ -356,7 +381,7 @@ public final class InputLogic {
         }
 
         // Space state must be updated before calling updateShiftState
-        if (settingsValues.mAutospaceAfterSuggestion)
+        if (!nextWord && settingsValues.mAutospaceAfterSuggestion)
             mSpaceState = SpaceState.PHANTOM;
         inputTransaction.requireShiftUpdate(InputTransaction.SHIFT_UPDATE_NOW);
         setInlineEmojiSearchAction(false);
@@ -406,6 +431,19 @@ public final class InputLogic {
             // return whether we expect a user-initiated explicit cursor move (i.e. not as result of other input, but e.g. space swipe)
             // note that arrow keys are not considered, because for them isBelatedExpectedUpdate returns false
             return expectCursorMove;
+        }
+
+        // The app cleared the field (WhatsApp Send does setText("")). Do not resume
+        // suggestions: a delayed setComposingText would put the dictated words back.
+        // The app reported the cursor: past 0 means our insert landed, at 0 after text means
+        // the field was cleared. Either way a later empty read is real.
+        if (newSelStart > 0 || newSelEnd > 0) mConnection.clearOwnInsertGrace();
+        if (newSelStart == 0 && newSelEnd == 0 && (oldSelStart != 0 || oldSelEnd != 0)) {
+            mConnection.clearOwnInsertGrace();
+            resetEntireInputState(0, 0, true);
+            mLatinIME.mHandler.cancelUpdateSuggestionStrip();
+            mRecapitalizeStatus.enable();
+            return true;
         }
 
         // if all text is gone, we treat it like onStartInput
@@ -652,6 +690,11 @@ public final class InputLogic {
             mWordComposer.setAutoCorrection(suggestedWordInfo);
         }
         mSuggestedWords = suggestedWords;
+        final java.util.ArrayList<String> nextWords = new java.util.ArrayList<>();
+        final int shown = Math.min(12, suggestedWords.size());
+        for (int i = 0; i < shown; i++) nextWords.add(suggestedWords.getWord(i));
+        helium314.keyboard.keyboard.NextKeyBias.update(
+                mWordComposer.isComposingWord() ? mWordComposer.getTypedWord() : "", nextWords);
         final boolean newAutoCorrectionIndicator = suggestedWords.getWillAutoCorrect();
 
         // Put a blue underline to a word in TextView which will be auto-corrected.
@@ -768,6 +811,9 @@ public final class InputLogic {
                 break;
             case KeyCode.ATTACH_LOCATION:
                 mLatinIME.launchLocation();
+                break;
+            case KeyCode.AUTOFILL:
+                mLatinIME.showHeldInlineSuggestions();
                 break;
             case KeyCode.ACTION_NEXT:
                 performEditorAction(EditorInfo.IME_ACTION_NEXT);
@@ -944,24 +990,16 @@ public final class InputLogic {
         inputTransaction.setDidAffectContents();
         if (event.getCodePoint() == Constants.CODE_ENTER) {
             final EditorInfo editorInfo = getCurrentInputEditorInfo();
-            final int imeOptionsActionId = InputTypeUtils.getImeOptionsActionIdFromEditorInfo(editorInfo);
-            if (InputTypeUtils.IME_ACTION_CUSTOM_LABEL == imeOptionsActionId) {
-                // Either we have an actionLabel and we should performEditorAction with
-                // actionId regardless of its value.
-                performEditorAction(editorInfo.actionId);
-            } else if (EditorInfo.IME_ACTION_NONE != imeOptionsActionId) {
-                // We didn't have an actionLabel, but we had another action to execute.
-                // EditorInfo.IME_ACTION_NONE explicitly means no action. In contrast,
-                // EditorInfo.IME_ACTION_UNSPECIFIED is the default value for an action, so it
-                // means there should be an action and the app didn't bother to set a specific
-                // code for it - presumably it only handles one. It does not have to be treated
-                // in any specific way: anything that is not IME_ACTION_NONE should be sent to
-                // performEditorAction.
-                performEditorAction(imeOptionsActionId);
-            } else {
-                // No action label, and the action from imeOptions is NONE: this is a regular
-                // enter key that should input a carriage return.
+            final int action = editorInfo == null
+                    ? EnterKeyAction.NEWLINE
+                    : EnterKeyAction.actionId(editorInfo.imeOptions, editorInfo.actionId, editorInfo.actionLabel != null);
+            // Commit first. A composing span makes performEditorAction a no-op in chat apps,
+            // and the span is written back after the app clears the field.
+            commitComposingForAction();
+            if (action == EnterKeyAction.NEWLINE) {
                 handleNonSpecialCharacterEvent(event, inputTransaction, handler);
+            } else {
+                mConnection.performEditorAction(action);
             }
         } else {
             handleNonSpecialCharacterEvent(event, inputTransaction, handler);
@@ -1299,6 +1337,9 @@ public final class InputLogic {
 
             if (isInlineEmojiSearchAction()) {
                 inputTransaction.setRequiresUpdateSuggestions();
+            } else if (settingsValues.mBigramPredictionEnabled && !settingsValues.mIncognitoModeEnabled) {
+                // Period, comma, and the other separators ask for the next word, same as space.
+                inputTransaction.setRequiresUpdateSuggestions();
             } else {
                 // Set punctuation right away. onUpdateSelection will fire but tests whether it is
                 // already displayed or not, so it's okay.
@@ -1464,6 +1505,7 @@ public final class InputLogic {
                 ? mConnection.getWordLengthBeforeCursor(sv.mSpacingAndPunctuations)
                 : mConnection.getGraphemeLengthBeforeCursor();
             mConnection.deleteTextBeforeCursor(lengthToDelete);
+            noteBackspace(lengthToDelete);
             int totalDeletedLength = lengthToDelete;
             if (mDeleteCount > Constants.DELETE_ACCELERATE_AT) {
                 // If this is an accelerated (i.e., double) deletion, then we need to
@@ -1485,7 +1527,10 @@ public final class InputLogic {
             // Consider unlearning the word being deleted (if we have not done so already).
             unlearnWordBeingDeleted(inputTransaction.getSettingsValues());
         }
-        restartSuggestionsAfterDelete(inputTransaction);
+        // A suggestion pass on every repeat stalled the delete. Refresh occasionally.
+        if (!event.isKeyRepeat() || mDeleteCount % 6 == 0) {
+            restartSuggestionsAfterDelete(inputTransaction);
+        }
     }
 
     private void restartSuggestionsAfterDelete(InputTransaction inputTransaction) {
@@ -1785,29 +1830,37 @@ public final class InputLogic {
             return;
         }
 
+        if (LatinIME.sFastProbe) mInputLogicHandler.dropPendingSuggestions();
         AsyncResultHolder<SuggestedWords> holder = new AsyncResultHolder<>("Suggest");
         TextAtCursor textAtCursor = mConnection.getTextAtCursor(); // get it now, because in callback we time out (thread issue with InputConnection?)
         String typedWordString = mWordComposer.getTypedWord(); // get it now, because in edge cases it might have changed by the time we execute the callback
-        mInputLogicHandler.getSuggestedWords(() -> getSuggestedWords(
-            inputStyle, textAtCursor, SuggestedWords.NOT_A_SEQUENCE_NUMBER,
-            suggestedWords -> {
-                SuggestedWordInfo typedWordInfo = new SuggestedWordInfo(
-                    typedWordString, "", SuggestedWordInfo.MAX_SCORE, SuggestedWordInfo.KIND_TYPED,
-                    Dictionary.DICTIONARY_USER_TYPED, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null
-                );
-                // Show new suggestions if we have at least one. Otherwise keep the old
-                // suggestions with the new typed word. Exception: if the length of the
-                // typed word is <= 1 (after a deletion typically) we clear old suggestions.
-                if (suggestedWords.size() > 1 || typedWordString.length() <= 1) {
-                    holder.set(suggestedWords);
-                } else {
-                    holder.set(retrieveOlderSuggestions(typedWordInfo, mSuggestedWords));
-                }
+        final OnGetSuggestedWordsCallback deliver = suggestedWords -> {
+            SuggestedWordInfo typedWordInfo = new SuggestedWordInfo(
+                typedWordString, "", SuggestedWordInfo.MAX_SCORE, SuggestedWordInfo.KIND_TYPED,
+                Dictionary.DICTIONARY_USER_TYPED, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null
+            );
+            // Show new suggestions if we have at least one. Otherwise keep the old
+            // suggestions with the new typed word. Exception: if the length of the
+            // typed word is <= 1 (after a deletion typically) we clear old suggestions.
+            if (suggestedWords.size() > 1 || typedWordString.length() <= 1) {
+                holder.set(suggestedWords);
+            } else {
+                holder.set(retrieveOlderSuggestions(typedWordInfo, mSuggestedWords));
             }
-        ));
+        };
+        if ("robolectric".equals(android.os.Build.FINGERPRINT)) {
+            // Robolectric's paused looper never runs the background handler while
+            // this thread waits on it, so the lookup has to happen here. On a
+            // device the handler runs, and doing it here blocks input dispatch
+            // for the whole hold-to-delete.
+            getSuggestedWords(inputStyle, textAtCursor, SuggestedWords.NOT_A_SEQUENCE_NUMBER, deliver);
+        } else {
+            mInputLogicHandler.getSuggestedWords(() -> getSuggestedWords(
+                inputStyle, textAtCursor, SuggestedWords.NOT_A_SEQUENCE_NUMBER, deliver));
+        }
         // This line may cause the current thread to wait.
-        final SuggestedWords suggestedWords = holder.get(null,
-                Constants.GET_SUGGESTED_WORDS_TIMEOUT);
+        final long waitMs = LatinIME.sGate2 ? 400L : LatinIME.sFastProbe ? 120L : 1000L;
+        final SuggestedWords suggestedWords = holder.get(null, waitMs);
         if (suggestedWords != null) {
             // Prefer clipboard suggestions (if available and setting is enabled) over beginning of sentence predictions.
             if (!(suggestedWords.getInputStyle() == InputStyle.BEGINNING_OF_SENTENCE_PREDICTION
@@ -1980,6 +2033,8 @@ public final class InputLogic {
                 && !TextUtils.isEmpty(originallyTypedWord)
                 && !TextUtils.equals(originallyTypedWord, committedWord)) {
             AcceptedTypedWords.remember(mLatinIME.getFilesDir(), originallyTypedWord.toString());
+            mAwaitingReplacement = originallyTypedWord.toString();
+            mDeletedFromLast = mLastCommittedLength;
         }
         final String stringToCommit = originallyTypedWord +
                 (usePhantomSpace ? "" : separatorString);
@@ -2132,7 +2187,43 @@ public final class InputLogic {
      * @param actionId the action to perform
      */
     private void performEditorAction(final int actionId) {
+        commitComposingForAction();
         mConnection.performEditorAction(actionId);
+    }
+
+    /**
+     * Finish any composing span but keep the local copy of the field. Used after dictation:
+     * the text is really there, and the mic/Send key reads this copy to show Send at once.
+     * Dropping it made the key fall back to a slow live read and stay a mic.
+     */
+    public void commitComposingKeepingText() {
+        if (mWordComposer.isComposingWord()) {
+            mConnection.finishComposingText();
+        }
+        resetComposingState(true);
+        mInputLogicHandler.reset();
+    }
+
+    /** Finish any composing span and forget it, without putting the old word back. */
+    public void commitComposingForAction() {
+        if (mWordComposer.isComposingWord()) {
+            // The last word gets the same autocorrection as a word ended by space, as on iPhone:
+            // "the wat" + Send sends "the way" (Zen, Nov 28). It was sent exactly as typed.
+            final SettingsValues sv = Settings.getInstance().getCurrent();
+            if (sv.mAutoCorrectEnabled && !sv.mInputAttributes.mIsPasswordField && !LatinIME.sGate2) {
+                try {
+                    commitCurrentAutoCorrection(sv, "", mLatinIME.mHandler);
+                } catch (RuntimeException e) {
+                    android.util.Log.w("SecureKeyboard.Autocorrect", "last-word correction skipped", e);
+                }
+            }
+        }
+        if (mWordComposer.isComposingWord()) {
+            mConnection.finishComposingText();
+        }
+        resetComposingState(true);
+        mConnection.dropCachedText();
+        mInputLogicHandler.reset();
     }
 
     /**
@@ -2418,6 +2509,11 @@ public final class InputLogic {
         while (start >= 0 && !Character.isWhitespace(upToSpace.charAt(start))) start--;
         final String previous = upToSpace.substring(start + 1, upToSpace.length() - 1);
         if (previous.length() < 2) return;
+        // Deleting a whole word is never a correction. "the way and" must not become "the and".
+        if (mDictionaryFacilitator.isValidSpellingWord(previous)
+                || mDictionaryFacilitator.mustKeepTypedWord(previous)) return;
+        if (fragment.length() >= 2 && (mDictionaryFacilitator.isValidSpellingWord(fragment)
+                || mDictionaryFacilitator.mustKeepTypedWord(fragment))) return;
         final String merged = mDictionaryFacilitator.spaceSlipCorrection(previous, fragment);
         if (merged == null || merged.equalsIgnoreCase(fragment)) return;
         // Drop the fragment, then the previous token and its space, and compose the joined word.
@@ -2456,6 +2552,69 @@ public final class InputLogic {
      * @param settingsValues the current value of the settings.
      * @param separator the separator that's causing the commit to happen.
      */
+    private void noteBackspace(final int charsDeleted) {
+        if (charsDeleted <= 0 || mLastCommittedLength <= 0 || mLastCommittedTyped == null) return;
+        mDeletedFromLast += charsDeleted;
+        if (mDeletedFromLast >= mLastCommittedLength) mAwaitingReplacement = mLastCommittedTyped;
+    }
+
+    private static boolean sameLetters(final String a, final String b) {
+        if (a == null || b == null) return false;
+        return helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(a)
+                .equalsIgnoreCase(helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(b));
+    }
+
+    /** "id" → "i'd" matches v1.0.9. Other common words stay as typed. */
+    private static boolean isIdContraction(final String typed, final String commit) {
+        if (typed == null || commit == null) return false;
+        if (!"id".equals(helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(typed))) {
+            return false;
+        }
+        return "i'd".equals(commit.toLowerCase(java.util.Locale.ROOT).replace('’', '\''));
+    }
+
+    /** All-caps only if the user typed all caps. Otherwise only a leading capital can remain. */
+    private static boolean hasUppercaseLetter(final String word) {
+        for (int i = 0; i < word.length(); ) {
+            final int cp = word.codePointAt(i);
+            if (Character.isUpperCase(cp)) return true;
+            i += Character.charCount(cp);
+        }
+        return false;
+    }
+
+    private static String capsMatchingTypedWord(final String typed, final String commit) {
+        if (typed == null || commit == null || commit.isEmpty()) return commit;
+        if ("i".equals(typed) && commit.equalsIgnoreCase("i")) return "I";
+        int typedLetters = 0;
+        int typedCaps = 0;
+        for (int i = 0; i < typed.length(); ) {
+            final int cp = typed.codePointAt(i);
+            if (Character.isLetter(cp)) {
+                typedLetters++;
+                if (Character.isUpperCase(cp)) typedCaps++;
+            }
+            i += Character.charCount(cp);
+        }
+        if (typedLetters > 1 && typedCaps == typedLetters) return commit;
+        int commitLetters = 0;
+        int commitCaps = 0;
+        for (int i = 0; i < commit.length(); ) {
+            final int cp = commit.codePointAt(i);
+            if (Character.isLetter(cp)) {
+                commitLetters++;
+                if (Character.isUpperCase(cp)) commitCaps++;
+            }
+            i += Character.charCount(cp);
+        }
+        if (commitLetters <= 1 || commitCaps != commitLetters) return commit;
+        final String lower = commit.toLowerCase(java.util.Locale.ROOT);
+        if (typedLetters > 0 && Character.isUpperCase(typed.codePointAt(0)) && !lower.isEmpty()) {
+            return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+        }
+        return lower;
+    }
+
     private void commitCurrentAutoCorrection(SettingsValues settingsValues, String separator, LatinIME.UIHandler handler) {
         // Complete any pending suggestions query first
         if (handler.hasPendingUpdateSuggestions() && !mSpaceSlipReady) {
@@ -2474,18 +2633,219 @@ public final class InputLogic {
         mSpaceSlipReady = false;
         String typedWord = mWordComposer.getTypedWord();
         String stringToCommit = (autoCorrectionOrNull != null) ? autoCorrectionOrNull.getWord() : typedWord;
-        if (settingsValues.mAutoCorrectEnabled && typedWord != null && typedWord.equals(stringToCommit)) {
-            final String fixed = mDictionaryFacilitator.autocorrectTypedWord(typedWord);
-            if (fixed != null && !fixed.equals(typedWord)) {
-                stringToCommit = fixed;
-                autoCorrectionOrNull = new SuggestedWordInfo(fixed, "", SuggestedWordInfo.MAX_SCORE,
+        stringToCommit = capsMatchingTypedWord(typedWord, stringToCommit);
+        boolean learnedChoice = false;
+        if (typedWord != null && !mDictionaryFacilitator.mustKeepTypedWord(typedWord)
+                && !settingsValues.mIncognitoModeEnabled
+                && !LatinIME.sGate2) {
+            final String learned = helium314.keyboard.latin.autocorrect.CorrectionChoices.choice(typedWord);
+            if (learned != null) {
+                learnedChoice = true;
+                stringToCommit = capsMatchingTypedWord(typedWord, learned);
+                autoCorrectionOrNull = new SuggestedWordInfo(stringToCommit, "", SuggestedWordInfo.MAX_SCORE,
                         SuggestedWordInfo.KIND_WHITELIST, Dictionary.DICTIONARY_HARDCODED,
+                        SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
+                mWordComposer.setAutoCorrection(autoCorrectionOrNull);
+            }
+        }
+        // The dictionary suggestion stands. A real word, slang, and a brand stay as typed.
+        // "i" may become "I". Our own guess runs only when that suggestion left the typo unchanged.
+        // A real word, a learned word, or slang stays. A user shortcut still expands.
+        // Capitalization of "i" and of a sentence start is the only other change.
+        final boolean userShortcut = typedWord != null
+                && helium314.keyboard.latin.inputlogic.TextReplacements.expand(typedWord) != null;
+        if (typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)
+                && !userShortcut
+                && (mDictionaryFacilitator.mustKeepTypedWord(typedWord)
+                    || mDictionaryFacilitator.isValidSpellingWord(typedWord))
+                && !helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE
+                    .allowedCapitalization(typedWord, stringToCommit)) {
+            stringToCommit = typedWord;
+            autoCorrectionOrNull = null;
+        }
+        // "uo" must not stay "duo": D is not next to U. Drop that native guess and
+        // let the fallback score "up". A real word was already kept above.
+        if (!learnedChoice && typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)
+                && !userShortcut
+                && !mDictionaryFacilitator.mustKeepTypedWord(typedWord)
+                && !mDictionaryFacilitator.isValidSpellingWord(typedWord)
+                && !helium314.keyboard.latin.autocorrect.ProximityAutocorrect.firstLetterNear(
+                    helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(typedWord),
+                    helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE.lettersOf(stringToCommit))) {
+            stringToCommit = typedWord;
+            autoCorrectionOrNull = null;
+        }
+        // "apr" is a real abbreviation. Swapping two adjacent letters must not make it "par".
+        if (!learnedChoice && typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)
+                && !userShortcut
+                && helium314.keyboard.latin.autocorrect.ProximityAutocorrect.isSingleTransposition(typedWord, stringToCommit)
+                && (helium314.keyboard.latin.autocorrect.Abbreviations.isAbbreviation(typedWord)
+                    || helium314.keyboard.latin.autocorrect.FrequentWords.contains(typedWord)
+                    || mDictionaryFacilitator.isValidSpellingWord(typedWord)
+                    || mDictionaryFacilitator.mustKeepTypedWord(typedWord))) {
+            stringToCommit = typedWord;
+            autoCorrectionOrNull = null;
+        }
+        // A short run-on, a name that only gained a last letter, or a far-key
+        // substitution is not a correction. An adjacent transposition still stands.
+        if (!learnedChoice && typedWord != null && stringToCommit != null && !typedWord.equals(stringToCommit)) {
+            String nameContext = null;
+            final CharSequence beforeName = mConnection.getTextBeforeCursor(64, 0);
+            if (beforeName != null) {
+                String prior = beforeName.toString();
+                if (prior.endsWith(typedWord)) prior = prior.substring(0, prior.length() - typedWord.length());
+                int cut = prior.length() - 1;
+                while (cut >= 0 && Character.isWhitespace(prior.charAt(cut))) cut--;
+                final int end = cut + 1;
+                while (cut >= 0 && !Character.isWhitespace(prior.charAt(cut))) cut--;
+                if (end > cut + 1) nameContext = prior.substring(cut + 1, end);
+            }
+            if (helium314.keyboard.latin.autocorrect.ProximityAutocorrect.blocksCommit(
+                    typedWord, stringToCommit, nameContext)) {
+                stringToCommit = typedWord;
+                autoCorrectionOrNull = null;
+            }
+        }
+        // The on-device guess runs when native left a non-word unchanged, and a missed
+        // space ("iamgoing") replaces a one-word native guess of that non-word.
+        // A learned replacement is already the word the user picked. Leave it.
+        if (!learnedChoice && settingsValues.mAutoCorrectEnabled && typedWord != null && stringToCommit != null
+                && typedWord.length() > 1
+                && !userShortcut
+                && !mDictionaryFacilitator.mustKeepTypedWord(typedWord)
+                && !mDictionaryFacilitator.isValidSpellingWord(typedWord)) {
+            final String fixed = mDictionaryFacilitator.autocorrectTypedWord(typedWord);
+            // A confident on-device answer replaces a native one-word guess.
+            // "tgus" must not stay "thus" when the corrector said "this".
+            if (fixed != null && !fixed.equals(typedWord)) {
+                stringToCommit = capsMatchingTypedWord(typedWord, fixed);
+                autoCorrectionOrNull = new SuggestedWordInfo(stringToCommit, "", SuggestedWordInfo.MAX_SCORE,
+                        SuggestedWordInfo.KIND_WHITELIST, Dictionary.DICTIONARY_HARDCODED,
+                        SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
+                mWordComposer.setAutoCorrection(autoCorrectionOrNull);
+            }
+        }
+        // their/there, its/it's, form/from, and ill/I'll. A real word is swapped only
+        // when the dictionary bigram for the other spelling is clearly stronger.
+        // An ungrounded swap, including ill → I'll after "are", is put back.
+        boolean contextRepaired = false;
+        if (settingsValues.mAutoCorrectEnabled && typedWord != null && stringToCommit != null && !userShortcut) {
+            String previousWord = null;
+            try {
+                // The composing word is the last token, so the word before it is 2.
+                final NgramContext context = mConnection.getNgramContextFromNthPreviousWord(
+                        settingsValues.mSpacingAndPunctuations, 2);
+                if (context != null && context.getPrevWordCount() > 0) {
+                    final CharSequence prev = context.getNthPrevWord(1);
+                    if (prev != null && prev.length() > 0) previousWord = prev.toString();
+                }
+            } catch (final Throwable ignored) {
+                previousWord = null;
+            }
+            final String endorsed = helium314.keyboard.latin.autocorrect.ContextCorrection.prefer(
+                    typedWord, previousWord,
+                    (left, right) -> mDictionaryFacilitator.sequenceProbability(left, right));
+            if (endorsed != null) {
+                stringToCommit = capsMatchingTypedWord(typedWord, endorsed);
+                autoCorrectionOrNull = new SuggestedWordInfo(stringToCommit, "", SuggestedWordInfo.MAX_SCORE,
+                        SuggestedWordInfo.KIND_WHITELIST, Dictionary.DICTIONARY_HARDCODED,
+                        SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
+                mWordComposer.setAutoCorrection(autoCorrectionOrNull);
+            } else if (helium314.keyboard.latin.autocorrect.ContextCorrection.isUngroundedSwap(typedWord, stringToCommit)) {
+                stringToCommit = typedWord;
+                autoCorrectionOrNull = null;
+                mWordComposer.setAutoCorrection(null);
+            }
+            // A real word that does not fit after the previous one, when a word one slip away
+            // does: "the was" -> "the way", "are yo" -> "are you" (Zen, Nov 27).
+            // A word the user put back with backspace is theirs and is never repaired.
+            if (endorsed == null && !learnedChoice && previousWord != null && stringToCommit.indexOf(' ') < 0
+                    && !helium314.keyboard.latin.autocorrect.AcceptedTypedWords.remembers(typedWord)) {
+                final String repaired = helium314.keyboard.latin.autocorrect.ContextCorrection.repairRealWord(
+                        stringToCommit, previousWord,
+                        (left, right) -> mDictionaryFacilitator.sequenceProbability(left, right));
+                String chosen = repaired;
+                if (chosen == null) {
+                    final java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
+                    final int n = Math.min(5, mSuggestedWords.getSize());
+                    for (int i = 0; i < n; i++) candidates.add(mSuggestedWords.getInfo(i).getWord());
+                    chosen = helium314.keyboard.latin.autocorrect.ContextCorrection.rerankBySentence(
+                            stringToCommit, previousWord, candidates,
+                            (left, right) -> mDictionaryFacilitator.sequenceProbability(left, right));
+                }
+                final String repairedWord = chosen;
+                if (repairedWord != null) {
+                    contextRepaired = true;
+                    stringToCommit = capsMatchingTypedWord(typedWord, repairedWord);
+                    autoCorrectionOrNull = new SuggestedWordInfo(stringToCommit, "", SuggestedWordInfo.MAX_SCORE,
+                            SuggestedWordInfo.KIND_WHITELIST, Dictionary.DICTIONARY_HARDCODED,
+                            SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
+                    mWordComposer.setAutoCorrection(autoCorrectionOrNull);
+                }
+            }
+        }
+        // "sejd" must not become "Used", and "uo" must not become "Duo".
+        // A lowercase typed word does not gain a leading capital on a one-word fix.
+        // "I'll", "I'm", and "I am going" keep the capital I.
+        if (typedWord != null && stringToCommit != null && !hasUppercaseLetter(typedWord)
+                && stringToCommit.length() > 1
+                && stringToCommit.indexOf(' ') < 0
+                && stringToCommit.indexOf('\'') < 0
+                && stringToCommit.indexOf('’') < 0
+                && Character.isUpperCase(stringToCommit.codePointAt(0))) {
+            final String rest = stringToCommit.substring(Character.charCount(stringToCommit.codePointAt(0)));
+            if (rest.equals(rest.toLowerCase(java.util.Locale.ROOT))) {
+                stringToCommit = stringToCommit.toLowerCase(java.util.Locale.ROOT);
+            }
+        }
+        // Slang, learned words, abbreviations, and common words are protected
+        // after every other rule. A learned replacement and a grounded
+        // their/there swap still stand. "id" may still become "i'd".
+        if (!learnedChoice && !contextRepaired && typedWord != null && stringToCommit != null && !userShortcut
+                && !isIdContraction(typedWord, stringToCommit)
+                && !helium314.keyboard.latin.autocorrect.ContextCorrection.isUngroundedSwap(typedWord, stringToCommit)
+                && !helium314.keyboard.latin.autocorrect.AutocorrectPolicy.INSTANCE
+                    .allowedCapitalization(typedWord, stringToCommit)
+                && (mDictionaryFacilitator.mustKeepTypedWord(typedWord)
+                    || helium314.keyboard.latin.autocorrect.Abbreviations.isAbbreviation(typedWord)
+                    || helium314.keyboard.latin.autocorrect.CommonWords.contains(typedWord))) {
+            stringToCommit = typedWord;
+            autoCorrectionOrNull = null;
+        }
+        // A user shortcut always wins. The strip refresh above, a learned choice or the
+        // on-device corrector could each replace the phrase, and "omw" then stayed "omw"
+        // (emulator gate and Zen's phone, Nov 26-27).
+        if (userShortcut && !settingsValues.mInputAttributes.mIsPasswordField) {
+            final String phrase = helium314.keyboard.latin.inputlogic.TextReplacements.expand(typedWord);
+            if (phrase != null) {
+                stringToCommit = phrase;
+                autoCorrectionOrNull = new SuggestedWordInfo(phrase, "", SuggestedWordInfo.MAX_SCORE,
+                        SuggestedWordInfo.KIND_WHITELIST, Dictionary.DICTIONARY_USER_SHORTCUT,
                         SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE, null);
                 mWordComposer.setAutoCorrection(autoCorrectionOrNull);
             }
         }
         // Keep punctuation tight against the corrected word ("the." not "the .").
         stringToCommit = AutocorrectSpacing.wordBeforeSeparator(stringToCommit, separator);
+        lastProbeCommit = stringToCommit;
+        // Typed words reach the system log only on the keyboard's own test screens (TypedTextLog).
+        if (!LatinIME.sGate2 && helium314.keyboard.latin.utils.TypedTextLog.allowed
+                && typedWord != null && typedWord.length() > 0 && typedWord.length() <= 24) {
+            final StringBuilder suggestions = new StringBuilder();
+            final int n = Math.min(3, mSuggestedWords.getSize());
+            for (int i = 0; i < n; i++) {
+                if (i > 0) suggestions.append('|');
+                final helium314.keyboard.latin.suggestions.SuggestedWordInfo info = mSuggestedWords.getInfo(i);
+                suggestions.append(info.getWord()).append(':').append(info.getScore());
+            }
+            android.util.Log.i("SecureKeyboard.Autocorrect",
+                    "typed=" + typedWord
+                            + " commit=" + stringToCommit
+                            + " enabled=" + settingsValues.mAutoCorrectEnabled
+                            + " threshold=" + settingsValues.mAutoCorrectionThreshold
+                            + " valid=" + mDictionaryFacilitator.isValidSpellingWord(typedWord)
+                            + " suggestions=" + suggestions);
+        }
         boolean isBatchMode = mWordComposer.isBatchMode();
         commitChosenWord(settingsValues, stringToCommit, autoCorrectionOrNull, LastComposedWord.COMMIT_TYPE_DECIDED_WORD, separator);
         if (!typedWord.equals(stringToCommit)) {
@@ -2505,6 +2865,62 @@ public final class InputLogic {
         } else {
             StatsUtils.onWordCommitUserTyped(stringToCommit, isBatchMode);
         }
+        lookBackAfterCommit(settingsValues, stringToCommit, learnedChoice || userShortcut || contextRepaired);
+    }
+
+    /** The word the last automatic commit wrote, as written, for the look-back check. */
+    private String mLookBackWord = null;
+    /** False when that word was the user's own choice (a learned choice or a shortcut). */
+    private boolean mLookBackFree = false;
+    /** Suggestions shown for that word when it was typed. */
+    private java.util.List<String> mLookBackCandidates = java.util.Collections.emptyList();
+
+    /**
+     * Look back one word, the way iPhone does (Zen, Nov 27). With [justCommitted] now known,
+     * the word before it is checked again, and fixed in place when it fits neither neighbour
+     * and a close word fits both. The fix flashes like any autocorrection.
+     */
+    private void lookBackAfterCommit(final SettingsValues settingsValues, final String justCommitted,
+            final boolean justCommittedIsTheUsersChoice) {
+        final String previous = mLookBackWord;
+        final boolean previousFree = mLookBackFree;
+        final java.util.List<String> previousCandidates = mLookBackCandidates;
+        final boolean plain = justCommitted != null && justCommitted.length() > 0
+                && justCommitted.indexOf(' ') < 0 && justCommitted.length() <= 24;
+        mLookBackWord = plain ? justCommitted : null;
+        mLookBackFree = !justCommittedIsTheUsersChoice;
+        final java.util.ArrayList<String> shown = new java.util.ArrayList<>();
+        final int n = Math.min(5, mSuggestedWords.getSize());
+        for (int i = 0; i < n; i++) shown.add(mSuggestedWords.getInfo(i).getWord());
+        mLookBackCandidates = shown;
+        if (!plain || previous == null || !previousFree || !settingsValues.mAutoCorrectEnabled
+                || settingsValues.mInputAttributes.mIsPasswordField || settingsValues.mIncognitoModeEnabled) {
+            return;
+        }
+        final CharSequence before = mConnection.getTextBeforeCursor(96, 0);
+        if (before == null) return;
+        final String text = before.toString();
+        final String tail = previous + " " + justCommitted;
+        if (!text.endsWith(tail)) return; // the user edited something in between
+        final String head = text.substring(0, text.length() - tail.length());
+        String wordBefore = null;
+        int end = head.length();
+        while (end > 0 && head.charAt(end - 1) == ' ') end--;
+        int start = end;
+        while (start > 0 && (Character.isLetter(head.charAt(start - 1)) || head.charAt(start - 1) == '\'')) start--;
+        if (start < end && end == head.length() - 1) wordBefore = head.substring(start, end);
+        final String better = helium314.keyboard.latin.autocorrect.ContextCorrection.lookBack(
+                wordBefore, previous, justCommitted, previousCandidates,
+                (left, right) -> mDictionaryFacilitator.sequenceProbability(left, right));
+        if (better == null) return;
+        final String fixed = capsMatchingTypedWord(previous, better);
+        if (fixed.equals(previous)) return;
+        mConnection.deleteTextBeforeCursor(tail.length());
+        mConnection.commitText(fixed + " " + justCommitted, 1);
+        mConnection.commitCorrection(new CorrectionInfo(
+                mConnection.getExpectedSelectionEnd() - justCommitted.length() - 1 - fixed.length(), previous, fixed));
+        // The word now on screen is not what backspace-revert would expect.
+        mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
     }
 
     /**
@@ -2546,9 +2962,10 @@ public final class InputLogic {
             startTimeMillis = SystemClock.elapsedRealtime();
         }
 
-        if (chosenWordInfo != null && chosenWordInfo.getWordToReplace() != null) {
-            // we want to replace more than just the composing span
-            mConnection.replaceTextAtCursor(chosenWordInfo.getWordToReplace(), chosenWordWithSuggestions, 1);
+        final String replacing = chosenWordInfo == null ? null : chosenWordInfo.getWordToReplace();
+        // A span that contains a space is a previous word. Committing over it deletes that word.
+        if (replacing != null && replacing.indexOf(' ') < 0 && replacing.indexOf('\n') < 0) {
+            mConnection.replaceTextAtCursor(replacing, chosenWordWithSuggestions, 1);
         } else
             mConnection.commitText(chosenWordWithSuggestions, 1);
 
@@ -2573,6 +2990,21 @@ public final class InputLogic {
         // what user typed. Note: currently this is done much later in
         // LastComposedWord#didCommitTypedWord by string equality of the remembered
         // strings.
+        final String typedForLearning = mWordComposer.getTypedWord();
+        if (!settingsValues.mIncognitoModeEnabled && !LatinIME.sGate2
+                && mAwaitingReplacement != null && chosenWord != null
+                && !sameLetters(mAwaitingReplacement, chosenWord)) {
+            helium314.keyboard.latin.autocorrect.CorrectionChoices.note(
+                    mLatinIME.getFilesDir(), mAwaitingReplacement, chosenWord);
+            AcceptedTypedWords.forget(mLatinIME.getFilesDir(), mAwaitingReplacement);
+        }
+        mAwaitingReplacement = null;
+        mLastCommittedTyped = typedForLearning != null && typedForLearning.length() > 0
+                ? typedForLearning : chosenWord;
+        final int separatorLength = separatorString == null
+                || LastComposedWord.NOT_A_SEPARATOR.equals(separatorString) ? 0 : separatorString.length();
+        mLastCommittedLength = (chosenWord == null ? 0 : chosenWord.length()) + separatorLength;
+        mDeletedFromLast = 0;
         mLastComposedWord = mWordComposer.commitWord(commitType, chosenWord, separatorString, ngramContext);
         if (DebugFlags.DEBUG_ENABLED) {
             long runTimeMillis = SystemClock.elapsedRealtime() - startTimeMillis;

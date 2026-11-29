@@ -156,6 +156,27 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     /** True after this session committed text, even if the app then reports an unknown selection. */
     private boolean mAcceptedText;
+    /** When the keyboard itself last inserted text (dictation). 0 = none pending. */
+    private long mOwnInsertAt;
+    /** How long a live "empty" read may lag behind text the keyboard just inserted. */
+    private static final long OWN_INSERT_GRACE_MS = 1500;
+
+    /**
+     * The keyboard just put text into the field. The app applies it a moment later, so a live
+     * read in that window can still say "empty". Do not let that stale read turn Send into the mic.
+     */
+    public void noteOwnInsert() {
+        mOwnInsertAt = SystemClock.uptimeMillis();
+        mAcceptedText = true;
+    }
+
+    /**
+     * End the grace on evidence: the keyboard edited the field again, or the app reported where
+     * the insert landed. After that, an empty read is the truth. The 1.5 s timer is only a cap.
+     */
+    public void clearOwnInsertGrace() {
+        mOwnInsertAt = 0;
+    }
     /** The last probe could not read the editor. Not the same as an empty field. */
     private boolean mTextUnreadable;
 
@@ -163,6 +184,88 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         mLastSlowInputConnectionTime = -SLOW_INPUTCONNECTION_PERSIST_MS;
         mAcceptedText = false;
         mTextUnreadable = false;
+        mEditorImpliesText = false;
+        mSelectionImpliesText = false;
+        mExtractedHasText = false;
+        mExtractedConfirmedEmpty = false;
+        mLastOccupancy = FIELD_UNKNOWN;
+    }
+
+    /** A read found characters, a read found none, or every read failed. */
+    public static final int FIELD_EMPTY = 0;
+    public static final int FIELD_TEXT = 1;
+    public static final int FIELD_UNKNOWN = 2;
+
+    /** initialSelStart or the editor's initial surrounding text shows characters. */
+    private boolean mEditorImpliesText;
+    /** onUpdateSelection reported a caret or selection past the start. */
+    private boolean mSelectionImpliesText;
+    private boolean mExtractedHasText;
+    private boolean mExtractedConfirmedEmpty;
+    private int mLastOccupancy = FIELD_UNKNOWN;
+
+    public int lastFieldOccupancy() {
+        return mLastOccupancy;
+    }
+
+    /** Real characters the editor handed us with the field. A cursor offset alone is not text. */
+    public void noteEditorInfo(@Nullable final EditorInfo info) {
+        mEditorImpliesText = false;
+        if (info == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                final CharSequence before = info.getInitialTextBeforeCursor(64, 0);
+                final CharSequence after = info.getInitialTextAfterCursor(64, 0);
+                final CharSequence selected = info.getInitialSelectedText(0);
+                if (hasRealText(before) || hasRealText(after) || hasRealText(selected)) {
+                    mEditorImpliesText = true;
+                }
+            } catch (Throwable ignored) {
+                // Older stubs. The live connection read is the fallback.
+            }
+        }
+    }
+
+    public void noteSelection(final int start, final int end) {
+        // A caret past zero can be a zero-width prefix. It is not proof of text.
+    }
+
+    public void noteExtractedText(@Nullable final CharSequence text) {
+        if (text == null) return;
+        mExtractedHasText = hasRealText(text);
+        mExtractedConfirmedEmpty = !mExtractedHasText;
+        if (mExtractedConfirmedEmpty) {
+            mSelectionImpliesText = false;
+            mEditorImpliesText = false;
+            mAcceptedText = false;
+        }
+    }
+
+    /** Whitespace and zero-width characters are an empty field. */
+    public static boolean hasRealText(@Nullable final CharSequence text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            final char c = text.charAt(i);
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF'
+                    || c == '\u2060' || c == '\u180E' || c == '\u00AD') continue;
+            if (Character.isWhitespace(c)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /** Ask the editor to keep sending extracted text, and record what it already has. */
+    public void monitorExtractedText() {
+        if (!isConnected()) return;
+        try {
+            final ExtractedTextRequest request = new ExtractedTextRequest();
+            request.token = 1;
+            request.hintMaxChars = 100000;
+            final ExtractedText extracted = mIC.getExtractedText(request, InputConnection.GET_EXTRACTED_TEXT_MONITOR);
+            if (extracted != null && extracted.text != null) noteExtractedText(extracted.text);
+        } catch (Throwable ignored) {
+            // The connection does not support monitoring. A direct read still runs.
+        }
     }
 
     /** Text we put in the field, or a cursor past the start. Survives a host that drops the selection. */
@@ -178,55 +281,98 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     /**
      * Whether the field currently holds text. Composing and committed text count, then a direct
-     * read of the connection (not the selection cache). SearchView and Compose report selection
-     * 0 or -1 and sometimes return null from getTextBeforeCursor; the extracted text is the
-     * remaining fallback. An explicit empty read clears the flag so the mic comes back.
+     * read. [FIELD_EMPTY] is only an explicit empty read. [FIELD_UNKNOWN] means every read failed;
+     * that is not an empty field.
      */
     public boolean fieldContainsText() {
-        if (!isConnected()) {
-            mTextUnreadable = true;
-            return mComposingText.length() > 0 || mCommittedTextBeforeComposingText.length() > 0 || mAcceptedText;
-        }
-        final CharSequence before = mIC.getTextBeforeCursor(1, 0);
-        final CharSequence after = mIC.getTextAfterCursor(1, 0);
-        if (!TextUtils.isEmpty(before) || !TextUtils.isEmpty(after)) {
-            mAcceptedText = true;
+        return fieldOccupancy() == FIELD_TEXT;
+    }
+
+    /**
+     * Mic only when this returns [FIELD_EMPTY]. Pre-filled text, a draft, a paste, and text the
+     * app set are [FIELD_TEXT]. A connection that will not answer is [FIELD_UNKNOWN].
+     */
+    public int fieldOccupancy() {
+        if (hasRealText(mComposingText) || hasRealText(mCommittedTextBeforeComposingText)) {
             mTextUnreadable = false;
-            return true;
+            return remember(FIELD_TEXT);
         }
-        final CharSequence selected = mIC.getSelectedText(0);
-        if (!TextUtils.isEmpty(selected)) {
-            mAcceptedText = true;
-            mTextUnreadable = false;
-            return true;
-        }
-        final ExtractedTextRequest request = new ExtractedTextRequest();
-        request.hintMaxChars = 64;
-        final ExtractedText extracted = mIC.getExtractedText(request, 0);
-        // Cursor reads are null on some search fields. The extracted text is then the truth,
-        // even when the local cache still holds the word that was just deleted.
-        if (before == null && after == null && extracted != null && extracted.text != null) {
-            final boolean hasText = extracted.text.length() > 0;
-            mAcceptedText = hasText;
-            mTextUnreadable = false;
-            if (!hasText) {
-                mComposingText.setLength(0);
-                mCommittedTextBeforeComposingText.setLength(0);
+        boolean explicitEmpty = false;
+        boolean sawText = false;
+        if (isConnected()) {
+            final CharSequence before = mIC.getTextBeforeCursor(1, 0);
+            final CharSequence after = mIC.getTextAfterCursor(1, 0);
+            if (hasRealText(before) || hasRealText(after)) sawText = true;
+            else if (before != null && after != null) explicitEmpty = true;
+            try {
+                final CharSequence selected = mIC.getSelectedText(0);
+                if (hasRealText(selected)) sawText = true;
+            } catch (Throwable ignored) {
+                // Selection is one more read. A failure is not an empty field.
             }
-            return hasText;
+            try {
+                final ExtractedTextRequest request = new ExtractedTextRequest();
+                request.hintMaxChars = 64;
+                final ExtractedText extracted = mIC.getExtractedText(request, 0);
+                if (extracted != null && extracted.text != null) {
+                    if (hasRealText(extracted.text)) sawText = true;
+                    else explicitEmpty = true;
+                }
+            } catch (Throwable ignored) {
+                // Extracted text is the fallback, not a reason to call the field empty.
+            }
+            final CharSequence surrounding = readSurroundingText();
+            if (surrounding != null) {
+                if (hasRealText(surrounding)) sawText = true;
+                else explicitEmpty = true;
+            }
         }
-        if (mComposingText.length() > 0 || mCommittedTextBeforeComposingText.length() > 0) {
+        if (sawText) {
             mAcceptedText = true;
             mTextUnreadable = false;
-            return true;
+            return remember(FIELD_TEXT);
         }
-        if (before != null || after != null || (extracted != null && extracted.text != null)) {
+        // A live empty read wins over a stale cursor position from when the field opened,
+        // but not over text the keyboard inserted a moment ago that the app has not applied yet.
+        if (explicitEmpty && mOwnInsertAt != 0
+                && SystemClock.uptimeMillis() - mOwnInsertAt < OWN_INSERT_GRACE_MS) {
+            mTextUnreadable = false;
+            return remember(FIELD_TEXT);
+        }
+        if (explicitEmpty) {
             mAcceptedText = false;
             mTextUnreadable = false;
-            return false;
+            mSelectionImpliesText = false;
+            mEditorImpliesText = false;
+            mExtractedHasText = false;
+            mExtractedConfirmedEmpty = true;
+            mComposingText.setLength(0);
+            mCommittedTextBeforeComposingText.setLength(0);
+            return remember(FIELD_EMPTY);
+        }
+        if (mEditorImpliesText || mSelectionImpliesText || mExtractedHasText || mAcceptedText) {
+            mTextUnreadable = false;
+            return remember(FIELD_TEXT);
         }
         mTextUnreadable = true;
-        return mAcceptedText;
+        return remember(FIELD_UNKNOWN);
+    }
+
+    private int remember(final int occupancy) {
+        mLastOccupancy = occupancy;
+        return occupancy;
+    }
+
+    /** API 31. Null when the editor has no surrounding-text read. */
+    @Nullable
+    private CharSequence readSurroundingText() {
+        if (!isConnected() || Build.VERSION.SDK_INT < 31) return null;
+        try {
+            final android.view.inputmethod.SurroundingText surrounding = mIC.getSurroundingText(1, 1, 0);
+            return surrounding == null ? null : surrounding.getText();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private void checkConsistencyForDebug() {
@@ -372,6 +518,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     }
 
     public void finishComposingText() {
+        clearOwnInsertGrace();
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         // TODO: this is not correct! The cursor is not necessarily after the composing text.
@@ -434,6 +581,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
      * @param newCursorPosition The new cursor position around the text.
      */
     public void commitText(final CharSequence text, final int newCursorPosition) {
+        clearOwnInsertGrace();
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         if (DebugFlags.DEBUG_ENABLED)
@@ -551,6 +699,15 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         }
         if (length < 2) return Constants.NOT_A_CODE;
         return mCommittedTextBeforeComposingText.charAt(length - 2);
+    }
+
+    /** Forget the local copy so a cleared field is not written back as composing text. */
+    public void dropCachedText() {
+        mOwnInsertAt = 0;
+        mComposingText.setLength(0);
+        mCommittedTextBeforeComposingText.setLength(0);
+        mExpectedSelStart = INVALID_CURSOR_POSITION;
+        mExpectedSelEnd = INVALID_CURSOR_POSITION;
     }
 
     @Nullable public CharSequence getTextBeforeCursor(final int n, final int flags) {
@@ -677,6 +834,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     }
 
     public void deleteTextBeforeCursor(final int beforeLength) {
+        clearOwnInsertGrace();
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         // TODO: the following is incorrect if the cursor is not immediately after the composition.
         //  Right now we never come here in this case because we reset the composing state before we
@@ -803,6 +961,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     // return whether the text was (probably) set correctly
     // unfortunately this is necessary in some cases
     public boolean setComposingText(final CharSequence text, final int newCursorPosition) {
+        clearOwnInsertGrace();
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         mExpectedSelStart += text.length() - mComposingText.length();
