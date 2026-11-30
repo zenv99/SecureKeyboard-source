@@ -556,6 +556,11 @@ def text_replacement_omw(failures: list[str]) -> None:
         print("OMW files", root, sh(f"ls -lZ {root}/files/ 2>/dev/null | grep -i replacement").strip())
     if phrase not in got:
         failures.append(f"omw did not expand: got {got!r} want {phrase!r}")
+    # The shortcut is this check's own fixture. Remove it so the later slang checks see plain omw.
+    for root in (f"/data/user_de/0/{PKG}", f"/data/user/0/{PKG}"):
+        sh(f"rm -f {root}/files/text_replacements.txt")
+    sh(f"am force-stop {PKG}")
+    time.sleep(0.4)
 
 
 def learning_gate(apk: str, failures: list[str]) -> None:
@@ -622,10 +627,18 @@ def wait_for_probe(seconds: float = 8.0) -> str:
 def inject_word(word: str) -> str:
     sh("am force-stop app.securekeyboard.tapbench")
     sh("logcat -c")
-    started = sh(f"am start -n {HOST} --es mode probe --es word {word}")
-    print("INJECT", started.strip().replace("\n", " ")[:180])
-    raw = wait_for_probe()
-    log = sh("logcat -d -s SecureKeyboard.Autocorrect:I")
+    for attempt in range(3):
+        started = sh(f"am start -n {HOST} --es mode probe --es word {word}")
+        print("INJECT", started.strip().replace("\n", " ")[:180])
+        raw = wait_for_probe()
+        log = sh("logcat -d -s SecureKeyboard.Autocorrect:I")
+        # Only a probe the keyboard never received is tried again; any typed result is kept as is.
+        if raw or "probe=" in log or "typed=" in log:
+            break
+        print(f"INJECT {word}: the keyboard did not receive the probe, attempt {attempt + 1}")
+        sh("am force-stop app.securekeyboard.tapbench")
+        sh("logcat -c")
+        time.sleep(1.0)
     print(f"ENGINE {word} -> {raw!r}")
     for line in log.splitlines():
         if "typed=" in line or "mainLoaded=" in line or "enabled=" in line or "probe=" in line:
@@ -1352,8 +1365,9 @@ def screen_pixels() -> tuple[int, int, bytes] | None:
 
 
 def patch_has_ink(pixels: bytes, width: int, height: int, x: int, y: int) -> bool:
-    """A drawn letter is a dark mark. The trackpad surface has none."""
-    dark = 0
+    """A drawn letter is a mark that stands out from the key under it, dark on a light
+    theme or light on a dark one. The trackpad surface is one flat colour."""
+    lum = []
     for dy in range(-6, 7):
         yy = y + dy
         if yy < 0 or yy >= height:
@@ -1364,9 +1378,11 @@ def patch_has_ink(pixels: bytes, width: int, height: int, x: int, y: int) -> boo
                 continue
             index = (yy * width + xx) * 4
             red, green, blue = pixels[index], pixels[index + 1], pixels[index + 2]
-            if red < 90 and green < 90 and blue < 90:
-                dark += 1
-    return dark >= 4
+            lum.append((299 * red + 587 * green + 114 * blue) // 1000)
+    if not lum:
+        return False
+    base = sorted(lum)[len(lum) // 2]
+    return sum(1 for value in lum if abs(value - base) > 60) >= 4
 
 
 def trackpad_highlight_holds(failures: list[str]) -> None:

@@ -1,6 +1,6 @@
-# Secure Keyboard — corresponding source for 1.0.16
+# Secure Keyboard — corresponding source for 1.0.17
 
-This repository holds corresponding source for Secure Keyboard releases (GNU GPL v3.0). This snapshot is tag `test-1.0.16` (1.0.16), published 2026-11-30.
+This repository holds corresponding source for Secure Keyboard releases (GNU GPL v3.0). This snapshot is tag `test-1.0.17` (1.0.17), published 2026-11-30.
 
 Clone and build instructions: [BUILDING.md](BUILDING.md).
 This source repo does not ship APKs.

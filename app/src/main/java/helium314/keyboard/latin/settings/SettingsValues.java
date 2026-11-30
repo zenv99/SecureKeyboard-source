@@ -381,8 +381,8 @@ public class SettingsValues {
     }
 
     public boolean isLanguageSwitchKeyEnabled() {
-        // The globe key shows whenever its setting is on, also with a single language:
-        // a long-press lists the enabled languages and keyboards.
+        // The globe shows whenever its setting is on, also with a single language: it sits under
+        // the check, so it costs the space bar nothing, and a long-press lists the keyboards.
         return mShowsLanguageSwitchKey;
     }
 
