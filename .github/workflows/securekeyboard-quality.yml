@@ -119,8 +119,8 @@ jobs:
              && keytool -list -keystore "$RUNNER_TEMP/sk.jks" -storepass "$PW" -alias securekeyboard >/dev/null 2>&1; then
             export SK_KEYSTORE_FILE="$RUNNER_TEMP/sk.jks"
             export SK_KEYSTORE_PASSWORD="$PW"
-            export SK_VERSION_CODE=4853
-            export SK_VERSION_NAME="1.0.15"
+            export SK_VERSION_CODE=4854
+            export SK_VERSION_NAME="1.0.16"
             echo "SK_SIGNED=1" >> "$GITHUB_ENV"
             echo "SK_VERSION_NAME=$SK_VERSION_NAME" >> "$GITHUB_ENV"
             echo "SK_VERSION_CODE=$SK_VERSION_CODE" >> "$GITHUB_ENV"
@@ -189,9 +189,9 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          TAG="test-1.0.15"
+          TAG="test-1.0.16"
           apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          name="SecureKeyboard-test-1.0.15-$(git rev-parse --short HEAD).apk"
+          name="SecureKeyboard-test-1.0.16-$(git rev-parse --short HEAD).apk"
           cp "$apk" "$name"
           sha256sum "$name" > SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -199,8 +199,8 @@ jobs:
           else
             gh release create "$TAG" "$name" SHA256SUMS.txt --prerelease --latest=false \
               --target "$GITHUB_SHA" \
-              --title "TEST BUILD 1.0.15" \
-              --notes "Test build 1.0.15 (4853) at $(git rev-parse --short HEAD). Signed with the release key; installs over 1.0.14 and keeps learned words. Not the final release."
+              --title "TEST BUILD 1.0.16" \
+              --notes "Test build 1.0.16 (4854) at $(git rev-parse --short HEAD). Signed with the release key; installs over 1.0.15 and keeps learned words. Not the final release."
             echo "Created prerelease $TAG with $name"
           fi
       - uses: actions/upload-artifact@v4
@@ -294,8 +294,8 @@ jobs:
           keytool -list -keystore "$RUNNER_TEMP/sk.jks" -storepass "$PW" -alias securekeyboard >/dev/null
           export SK_KEYSTORE_FILE="$RUNNER_TEMP/sk.jks"
           export SK_KEYSTORE_PASSWORD="$PW"
-          export SK_VERSION_CODE=4853
-          export SK_VERSION_NAME="1.0.15"
+          export SK_VERSION_CODE=4854
+          export SK_VERSION_NAME="1.0.16"
           # Test APK only: native x86_64 code so the x86_64 emulator does not translate arm64.
           # Translated whisper crashed the :asr process, and the crash dialog ate the next taps.
           export SK_TEST_ABIS=x86_64
@@ -436,8 +436,8 @@ jobs:
           keytool -list -keystore "$RUNNER_TEMP/sk.jks" -storepass "$PW" -alias securekeyboard >/dev/null
           export SK_KEYSTORE_FILE="$RUNNER_TEMP/sk.jks"
           export SK_KEYSTORE_PASSWORD="$PW"
-          export SK_VERSION_CODE=4853
-          export SK_VERSION_NAME="1.0.15"
+          export SK_VERSION_CODE=4854
+          export SK_VERSION_NAME="1.0.16"
           # Test APK only: native x86_64 code so the x86_64 emulator does not translate arm64.
           # Translated whisper crashed the :asr process, and the crash dialog ate the next taps.
           export SK_TEST_ABIS=x86_64
@@ -678,8 +678,8 @@ jobs:
           keytool -list -keystore "$RUNNER_TEMP/sk.jks" -storepass "$PW" -alias securekeyboard >/dev/null
           export SK_KEYSTORE_FILE="$RUNNER_TEMP/sk.jks"
           export SK_KEYSTORE_PASSWORD="$PW"
-          export SK_VERSION_CODE=4853
-          export SK_VERSION_NAME="1.0.15"
+          export SK_VERSION_CODE=4854
+          export SK_VERSION_NAME="1.0.16"
           # Test APK only. Whisper runs as x86_64 so the emulator is not translating arm64.
           # The artifact uploaded for install stays arm64-v8a (this env var is not set there).
           export SK_TEST_ABIS=x86_64
