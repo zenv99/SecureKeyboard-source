@@ -739,6 +739,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
                 n, flags);
     }
 
+    /** Text before the caret read from the editor, never the cache. Arrow-key moves leave the cache stale. */
+    @Nullable public CharSequence readEditorTextBeforeCursor(final int n) {
+        return getTextBeforeCursorAndDetectLaggyConnection(
+                OPERATION_GET_TEXT_BEFORE_CURSOR, SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS, n, 0);
+    }
+
     @Nullable private CharSequence getTextBeforeCursorAndDetectLaggyConnection(
             final int operation, final long timeout, final int n, final int flags) {
         mIC = mParent.getCurrentInputConnection();
@@ -1039,6 +1045,20 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         mExpectedSelEnd = offset;
         mComposingText.setLength(0);
         return mIC.setSelection(offset, offset);
+    }
+
+    /**
+     * Restart the app's caret blink without moving the caret: a step to [neighbor] and back in one
+     * batch edit, which the editor draws and reports as one unchanged selection. Caches are untouched.
+     */
+    public void holdCaretSolid(final int caret, final int neighbor) {
+        if (caret < 0 || neighbor < 0 || caret == neighbor) return;
+        mIC = mParent.getCurrentInputConnection();
+        if (!isConnected()) return;
+        mIC.beginBatchEdit();
+        mIC.setSelection(neighbor, neighbor);
+        mIC.setSelection(caret, caret);
+        mIC.endBatchEdit();
     }
 
     /**

@@ -119,8 +119,8 @@ jobs:
              && keytool -list -keystore "$RUNNER_TEMP/sk.jks" -storepass "$PW" -alias securekeyboard >/dev/null 2>&1; then
             export SK_KEYSTORE_FILE="$RUNNER_TEMP/sk.jks"
             export SK_KEYSTORE_PASSWORD="$PW"
-            export SK_VERSION_CODE=4857
-            export SK_VERSION_NAME="1.0.19"
+            export SK_VERSION_CODE=4858
+            export SK_VERSION_NAME="1.0.20"
             echo "SK_SIGNED=1" >> "$GITHUB_ENV"
             echo "SK_VERSION_NAME=$SK_VERSION_NAME" >> "$GITHUB_ENV"
             echo "SK_VERSION_CODE=$SK_VERSION_CODE" >> "$GITHUB_ENV"
@@ -200,19 +200,19 @@ jobs:
             --title "TEST BUILD 1.0.12 (not final, for testing)" \
             --notes "Test build of PR #${PR} at $(git rev-parse --short HEAD). Signed with the release key; installs over 1.0.9 and keeps learned words. Not the final release."
           echo "Draft release $TAG updated with $name"
-      - name: Signed test APK 1.0.19 as a run artifact (no release until Zen says yes)
+      - name: Signed test APK 1.0.20 as a run artifact (no release until Zen says yes)
         if: github.event_name == 'workflow_dispatch' && env.SK_SIGNED == '1'
         run: |
           set -euo pipefail
           mkdir -p test-apk
           apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          name="SecureKeyboard-test-1.0.19-$(git rev-parse --short HEAD).apk"
+          name="SecureKeyboard-test-1.0.20-$(git rev-parse --short HEAD).apk"
           cp "$apk" "test-apk/$name"
           (cd test-apk && sha256sum "$name" > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && env.SK_SIGNED == '1'
         with:
-          name: test-1.0.19-signed-apk
+          name: test-1.0.20-signed-apk
           path: test-apk/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -412,7 +412,14 @@ jobs:
           script: |
             python3 .github/marketing/capture_dictation.py "$(find before-apk -name '*.apk' -print -quit)" - bottom-before.png
             python3 .github/marketing/capture_dictation.py "$(find after-apk -name '*.apk' -print -quit)" - bottom-after.png
-            bash -lc "set -o pipefail; PYTHONPATH=securekeyboard-project/ci python3 securekeyboard-project/ci/space_drag_check.py \"$(find after-apk -name '*.apk' -print -quit)\" 2>&1 | tee space-drag.log"
+            bash -lc "set -o pipefail; PYTHONPATH=securekeyboard-project/ci python3 securekeyboard-project/ci/space_drag_check.py \"$(find after-apk -name '*.apk' -print -quit)\" 2>&1 | tee space-drag.log; rc=\$?; mkdir -p bottom-row-logcat; adb logcat -b crash -d > bottom-row-logcat/crash.txt; adb logcat -b all -d -v threadtime > bottom-row-logcat/full-logcat.txt; adb shell dumpsys dropbox --print data_app_crash > bottom-row-logcat/dropbox-app-crash.txt; adb shell dumpsys dropbox --print data_app_native_crash > bottom-row-logcat/dropbox-native-crash.txt; exit \$rc"
+      - name: Upload bottom-row logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bottom-row-logcat
+          path: bottom-row-logcat
+          if-no-files-found: ignore
       - name: Upload bottom-row screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -590,7 +597,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: emulator-test-report
-          path: app/build/reports/androidTests
+          path: |
+            app/build/reports/androidTests
+            app/build/outputs/androidTest-results
           if-no-files-found: ignore
       - name: Upload emulator screenshots
         if: always()
