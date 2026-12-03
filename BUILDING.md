@@ -1,7 +1,7 @@
-# Building Secure Keyboard 1.0.23
+# Building Secure Keyboard 1.0.25
 
-This tree is the complete corresponding source for Secure Keyboard `1.0.23`
-(tag `test-1.0.23` in https://github.com/zenv99/SecureKeyboard-source). It is published under the GNU GPL v3.0
+This tree is the complete corresponding source for Secure Keyboard `1.0.25`
+(tag `test-1.0.25` in https://github.com/zenv99/SecureKeyboard-source). It is published under the GNU GPL v3.0
 so users of the shipped APK can study, modify, and rebuild the program.
 
 Official signing keys are not included. A rebuild is unsigned or signed with
@@ -12,10 +12,10 @@ your own key, and will not install as an update over an official build.
 ```sh
 git clone https://github.com/zenv99/SecureKeyboard-source SecureKeyboard-source
 cd SecureKeyboard-source
-git checkout test-1.0.23
+git checkout test-1.0.25
 ```
 
-Or download the source zip attached to the GitHub Release for tag `test-1.0.23`.
+Or download the source zip attached to the GitHub Release for tag `test-1.0.25`.
 
 - whisper.cpp is vendored under `third_party/whisper.cpp` at upstream commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`.
 
