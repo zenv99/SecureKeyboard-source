@@ -1,6 +1,6 @@
-Modification notice (GNU GPL v3 §5a): Secure Keyboard 1.0.21 (source tag `test-1.0.21`) was modified by Archon Aerospace Inc. This released version is dated 2026-12-02.
-Corresponding source for this version: https://github.com/zenv99/SecureKeyboard-source (tag `test-1.0.21`).
-Build commit of the shipped APK: `bbccfca2c46b3292fdc6e46c305af28bc287f9e6`.
+Modification notice (GNU GPL v3 §5a): Secure Keyboard 1.0.22 (source tag `test-1.0.22`) was modified by Archon Aerospace Inc. This released version is dated 2026-12-03.
+Corresponding source for this version: https://github.com/zenv99/SecureKeyboard-source (tag `test-1.0.22`).
+Build commit of the shipped APK: `1ac822b7136f65096539d36048e2462b937738a5`.
 
 Secure Keyboard includes and adapts work from these projects. Their licenses are GPL-compatible. No code was taken from projects whose licenses are not.
 
