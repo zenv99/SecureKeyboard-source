@@ -1,6 +1,6 @@
-# Secure Keyboard — corresponding source for 1.0.26
+# Secure Keyboard — corresponding source for test-pr46
 
-This repository holds corresponding source for Secure Keyboard releases (GNU GPL v3.0). This snapshot is tag `test-1.0.26` (1.0.26), published 2026-12-03.
+This repository holds corresponding source for Secure Keyboard releases (GNU GPL v3.0). This snapshot is tag `test-pr46` (test-pr46), published 2026-12-04.
 
 Clone and build instructions: [BUILDING.md](BUILDING.md).
 This source repo does not ship APKs.
